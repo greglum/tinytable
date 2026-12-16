@@ -72,6 +72,15 @@ tab <- tt(x, notes = n)
 
 expect_snapshot_print(tab, label = "markdown-footnote")
 
+# Wide UTF-8, Latin-1, colspan, zero-column, and single-column group row alignment
+w <- tt(data.frame(a = c("\u6771\u4eac", "span text here"), b = c("1", "2"), c = c("3", "4"))) |> style_tt(i = 2, j = 1, colspan = 2)
+expect_equal(length(unique(nchar(grep("^\\|", strsplit(save_tt(w, "markdown"), "\n")[[1]], value = TRUE), type = "width"))), 1L)
+lat_g <- group_tt(tt(data.frame(first = "x", second = "y", third = "z")), j = setNames(list(1:2), iconv("caf\u00e9", "UTF-8", "latin1", mark = TRUE)))
+lat_rows <- grep("^\\|", strsplit(save_tt(lat_g, "markdown"), "\n")[[1]], value = TRUE)
+expect_true(all(endsWith(lat_rows[c(1, 2)], c("|       |", "| third |"))))
+expect_false(grepl("\\|", tinytable:::build_eval(matrix(character(), 3L, 0L), width_cols = integer())))
+expect_true(grepl("| grp |", save_tt(subset(tt(data.frame(x = "a", y = "b")) |> group_tt(i = list("grp" = 1)), select = 1), "markdown"), fixed = TRUE))
+
 # GFM
 if (!is_local) {
   exit_file("Run on Vincent's machine")

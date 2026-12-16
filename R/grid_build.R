@@ -76,8 +76,7 @@ adjust_colspan_widths <- function(tab, width_cols, colspan_info, header) {
       next
     }
       # Get content width of the colspan cell
-      cell_content <- tab[tab_row_idx, j_col]
-      content_width <- ansi_nchar(cell_content)
+      content_width <- tab[tab_row_idx, j_col]
 
       # Calculate current total width of spanned columns
       spanned_cols <- j_col:(j_col + colspan - 1)
@@ -157,8 +156,8 @@ calculate_column_widths <- function(tab, x, header, width_cols) {
 
   # Mark colspan cells once instead of rescanning colspan_info for every cell.
   # Rows in colspan_info use body indices; tab includes the header when present.
-  excluded <- matrix(FALSE, nrow = nrow(tab), ncol = ncol(tab))
   if (!is.null(colspan_info)) {
+    excluded <- matrix(FALSE, nrow = nrow(tab), ncol = ncol(tab))
     tab_i <- colspan_info$i + as.integer(header)
     tab_j <- colspan_info$j
     valid <- !is.na(tab_i) & !is.na(tab_j) &
@@ -168,14 +167,13 @@ calculate_column_widths <- function(tab, x, header, width_cols) {
     }
   }
 
-  # Calculate basic widths excluding colspan cells. ansi_nchar() is vectorized,
-  # so this avoids growing cell_widths in the former nested row loop.
+  # Calculate basic widths excluding colspan cells.
   for (j in seq_len(ncol(tab))) {
-    keep <- !excluded[, j]
-    if (any(keep)) {
-      width_cols[j] <- max(ansi_nchar(tab[keep, j]))
+    keep <- if (is.null(colspan_info)) NULL else !excluded[, j]
+    if (!is.null(keep) && any(keep)) {
+      width_cols[j] <- max(tab[keep, j])
     } else {
-      width_cols[j] <- max(ansi_nchar(tab[, j]))
+      width_cols[j] <- max(tab[, j])
     }
   }
 
@@ -198,10 +196,10 @@ calculate_column_widths <- function(tab, x, header, width_cols) {
 #' Pad table cells to match column widths
 #' @keywords internal
 #' @noRd
-pad_table_cells <- function(tab, width_cols) {
+pad_table_cells <- function(tab, width_cols, nc_mat) {
+  if (nrow(tab) == 0L || ncol(tab) == 0L) return(tab)
   for (j in seq_len(ncol(tab))) {
-    nc <- ansi_nchar(tab[, j])
-    pad <- strrep(" ", pmax.int(0L, width_cols[j] - nc))
+    pad <- strrep(" ", pmax.int(0L, width_cols[j] - nc_mat[, j]))
     tab[, j] <- paste0(tab[, j], pad)
   }
   return(tab)
@@ -210,8 +208,10 @@ pad_table_cells <- function(tab, width_cols) {
 #' Format table rows with proper separators
 #' @keywords internal
 #' @noRd
-format_table_rows <- function(tab, x, header, width_cols) {
-  body <- character(nrow(tab))
+format_table_rows <- function(tab, x, header, width_cols, cols) {
+  nr <- nrow(tab)
+  nc <- ncol(tab)
+  if (nr == 0L || nc == 0L) return(character(0))
 
   # Get vertical line character - use "|" if enabled, space if disabled
   vline_char <- if (inherits(x, "tinytable") && isTRUE(x@grid_vline)) {
@@ -232,36 +232,15 @@ format_table_rows <- function(tab, x, header, width_cols) {
     group_rows <- group_rows + 1 # Header adds one row at the top
   }
 
-  spanning_rows <- logical(nrow(tab))
-  candidates <- intersect(group_rows, seq_len(nrow(tab)))
+  body <- paste0(left_border, do.call(paste, c(cols, list(sep = vline_char))), right_border)
+
+  candidates <- if (length(group_rows) > 0L) intersect(group_rows, seq_len(nr)) else integer(0)
   for (row_idx in candidates) {
     row_data <- tab[row_idx, ]
-    spanning_rows[row_idx] <-
-      ansi_nchar(trimws(row_data[1])) > 0 &&
-      all(trimws(row_data[-1]) == "")
-  }
-
-  for (row_idx in seq_len(nrow(tab))) {
-    row_data <- tab[row_idx, ]
-
-    if (spanning_rows[row_idx]) {
-      # This is a colspan row - create a single spanning cell
+    if (isTRUE(ansi_nchar(trimws(row_data[1L])) > 0) && all(trimws(row_data[-1L]) == "")) {
       total_width <- sum(width_cols) + length(width_cols) - 1
-      content_width <- ansi_nchar(row_data[1])
-      padding_needed <- total_width - content_width
-      body[row_idx] <- paste0(
-        left_border,
-        row_data[1],
-        strrep(" ", padding_needed),
-        right_border
-      )
-    } else {
-      # Regular row - use column separators
-      body[row_idx] <- paste0(
-        left_border,
-        paste(row_data, collapse = vline_char),
-        right_border
-      )
+      padding_needed <- pmax.int(0L, total_width - ansi_nchar(row_data[1L]))
+      body[row_idx] <- paste0(left_border, row_data[1L], strrep(" ", padding_needed), right_border)
     }
   }
 
@@ -321,8 +300,12 @@ build_eval_grid <- function(x, width_cols = NULL, ...) {
     width_cols <- x@width_cols
   }
 
+  is_tt <- !is_matrix && inherits(x, "tinytable")
+  hs <- if (is_tt) attr(x@style_other, "has_style", exact = TRUE) else NULL
+  has_style_entries <- is_tt && nrow(x@style) > 0L && (is.null(hs) || length(hs) != nrow(x@style_other) || any(hs))
+
   # Apply text styling before padding (for non-matrix formats)
-  if (!is_matrix && inherits(x, "tinytable") && nrow(x@style) > 0) {
+  if (has_style_entries) {
     x <- style_grid_body(x)
     tab <- x@data_body
   }
@@ -340,25 +323,28 @@ build_eval_grid <- function(x, width_cols = NULL, ...) {
   # pad for readability
   padded <- sprintf(" %s ", tab)
   tab <- matrix(padded, ncol = ncol(tab))
+  nc_pad <- matrix(0L, nrow = nrow(tab), ncol = ncol(tab))
+  for (j in seq_len(ncol(tab))) nc_pad[, j] <- ansi_nchar(tab[, j])
 
   if (is.null(width_cols) || length(width_cols) == 0) {
-    width_cols <- calculate_column_widths(tab, x, header, width_cols)
+    width_cols <- calculate_column_widths(nc_pad, x, header, width_cols)
   }
 
   # Pad cells to match column widths
-  tab <- pad_table_cells(tab, width_cols)
+  tab <- pad_table_cells(tab, width_cols, nc_pad)
 
   # Apply background styling to padded cells (for grid formats only)
-  if (!is_matrix && inherits(x, "tinytable") && nrow(x@style) > 0) {
+  if (has_style_entries) {
     tab <- style_grid_body_background(tab, x, header)
   }
 
+  cols <- lapply(seq_len(ncol(tab)), function(j) tab[, j])
   if (inherits(x, "tinytable")) {
-    x@data_body <- stats::setNames(as.data.frame(tab), names(x@data_body))
+    x@data_body <- stats::setNames(list2DF(cols, nrow = nrow(tab)), names(x@data_body))
   }
 
   # Format rows with proper separators
-  body <- format_table_rows(tab, x, header, width_cols)
+  body <- format_table_rows(tab, x, header, width_cols, cols)
 
   # Assemble final table string
   out <- assemble_table_string(body, header, width_cols, x)
